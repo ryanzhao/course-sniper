@@ -1,11 +1,14 @@
 """Course Sniper: watch registration and sign up as soon as a lecture and every section linked to it have room.
 
-Supported school: UIUC (Banner Self-Service).
+Works with any school whose registration runs on Ellucian Banner 9 Self-Service
+(the address contains "StudentRegistrationSsb"). Pass that address with --site.
 
-  python course_sniper.py MUS133 ANTH103 --check        log in, show seats and what it would register, then exit
-  python course_sniper.py MUS133 ANTH103 --after 12:00  watch, register each course when a seat opens, then exit
+  python course_sniper.py MUS133 --site URL --check        log in, show seats and what it would register, then exit
+  python course_sniper.py MUS133 --site URL --after 12:00  watch, register each course when a seat opens, then exit
 
 Options:
+  --site URL               your school's Banner Self-Service address, for example
+                           https://banner.apps.uillinois.edu/StudentRegistrationSSB/ssb/registration?mepCode=1UIUC
   --term "Spring 2027"     term to register for; defaults to the newest term open in Self-Service
   --after 12:00            only use sections that start at or after this time (afternoon classes)
   --before 12:00           only use sections that end by this time (morning classes)
@@ -21,6 +24,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 try:
     from playwright.sync_api import sync_playwright
@@ -28,7 +32,8 @@ except ImportError:
     subprocess.run([sys.executable, "-m", "pip", "install", "playwright"], check=True)
     from playwright.sync_api import sync_playwright
 
-BASE = "https://banner.apps.uillinois.edu/StudentRegistrationSSB/ssb/"
+BASE = ""  # set from --site, ends in /ssb/
+INSTITUTION = None  # Banner "mepCode", needed by schools that host several campuses on one server
 # Stop after a few failed submits so a persistent error never turns into repeated registration attempts.
 MAX_SUBMITS = 3
 PROFILE = Path(__file__).parent / ".browser-profile"  # holds the login session; never share or commit it
@@ -86,7 +91,8 @@ def pick(sections, linked, prefer, after, before):
 def find_term(request, name):
     terms = request.get(BASE + "classSearch/getTerms", params={"searchTerm": "", "offset": "1", "max": "30"}).json()
     if not name:
-        return terms[0]["code"], terms[0]["description"]
+        open_terms = [t for t in terms if "view only" not in t["description"].lower()] or terms
+        return open_terms[0]["code"], open_terms[0]["description"]
     for term in terms:
         if term["code"] == name or name.lower() in term["description"].lower():
             return term["code"], term["description"]
@@ -115,8 +121,9 @@ def linked_lookup(request, term):
 
 def open_registration(page, term=None):
     """Wait for login, then make sure Self-Service is on the given term (or leave it on the term picker if term is None)."""
-    page.goto(BASE + "registration?mepCode=1UIUC")
-    page.click("#registerLink")
+    if INSTITUTION:
+        page.goto(BASE + f"registration?mepCode={INSTITUTION}")
+    page.goto(BASE + "term/termSelection?mode=registration")
     ready = "#enterCRNs-tab, #term-go"
     try:
         page.wait_for_selector(ready, timeout=15000)
@@ -124,7 +131,7 @@ def open_registration(page, term=None):
         while True:
             page.bring_to_front()
             beep(800, 500)
-            say("LOGIN NEEDED: sign in with your NetID and approve Duo in the browser window that just came to the front.")
+            say("LOGIN NEEDED: sign in to your school account (and approve any two-step prompt) in the browser window that just came to the front.")
             try:
                 page.wait_for_selector(ready, timeout=120000)
                 break
@@ -178,6 +185,16 @@ def parse_time(text):
     return int(hours) * 60 + int(mins)
 
 
+def parse_site(url):
+    """Return (base ending in /ssb/, mepCode or None) from any Banner 9 Self-Service address."""
+    match = re.search(r"^(https?://[^?#]*?/StudentRegistrationSsb/ssb/)", url if url.endswith("/") else url + "/", re.IGNORECASE)
+    if not match:
+        sys.exit("--site must be a Banner Self-Service address containing /StudentRegistrationSsb/ssb/. "
+                 "Other registration systems need the school-specific functions rewritten; see README.md.")
+    mep = parse_qs(urlsplit(url).query).get("mepCode", [None])[0]
+    return match.group(1), mep
+
+
 def launch(p):
     for options in ({"channel": "chrome"}, {}):
         try:
@@ -192,6 +209,7 @@ def launch(p):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("courses", nargs="+", help="courses such as MUS133")
+    parser.add_argument("--site", required=True)
     parser.add_argument("--term")
     parser.add_argument("--after", type=parse_time)
     parser.add_argument("--before", type=parse_time)
@@ -200,6 +218,8 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     pending = [parse_course(c) for c in args.courses]
+    global BASE, INSTITUTION
+    BASE, INSTITUTION = parse_site(args.site)
 
     with sync_playwright() as p:
         context = launch(p)
@@ -262,8 +282,14 @@ def _selftest():
     assert pick(sections, linked, [], None, parse_time("12:00")) == ["1", "11"]
     assert pick([section("3", "A", 0, 3, linked=False)], linked, [], None, None) is None
     assert pick([section("3", "A", 1, 3, linked=False)], linked, [], None, None) == ["3"]
+    assert parse_site("https://banner.apps.uillinois.edu/StudentRegistrationSSB/ssb/registration?mepCode=1UIUC") == \
+        ("https://banner.apps.uillinois.edu/StudentRegistrationSSB/ssb/", "1UIUC")
+    assert parse_site("https://ssbstureg.gmu.edu/StudentRegistrationSsb/ssb/classSearch/classSearch") == \
+        ("https://ssbstureg.gmu.edu/StudentRegistrationSsb/ssb/", None)
 
 
 if __name__ == "__main__":
     _selftest()
     main()
+
+
