@@ -1,4 +1,6 @@
-"""Grab seats in UIUC courses: watch Self-Service and register as soon as a lecture and every section linked to it have room.
+"""Course Sniper: watch registration and sign up as soon as a lecture and every section linked to it have room.
+
+Supported school: UIUC (Banner Self-Service).
 
   python course_sniper.py MUS133 ANTH103 --check        log in, show seats and what it would register, then exit
   python course_sniper.py MUS133 ANTH103 --after 12:00  watch, register each course when a seat opens, then exit
@@ -115,8 +117,20 @@ def open_registration(page, term=None):
     """Wait for login, then make sure Self-Service is on the given term (or leave it on the term picker if term is None)."""
     page.goto(BASE + "registration?mepCode=1UIUC")
     page.click("#registerLink")
-    say("Log in in the Chrome window if it asks. Waiting for the registration page...")
-    page.wait_for_selector("#enterCRNs-tab, #term-go", timeout=0)
+    ready = "#enterCRNs-tab, #term-go"
+    try:
+        page.wait_for_selector(ready, timeout=15000)
+    except Exception:
+        while True:
+            page.bring_to_front()
+            beep(800, 500)
+            say("LOGIN NEEDED: sign in with your NetID and approve Duo in the browser window that just came to the front.")
+            try:
+                page.wait_for_selector(ready, timeout=120000)
+                break
+            except Exception:
+                continue
+        say("LOGGED IN")
     if term and page.locator("#term-go").count():
         page.context.request.post(BASE + "term/search?mode=registration", form={"term": term})
         page.goto(BASE + "classRegistration/classRegistration")
